@@ -31,6 +31,27 @@ class GRPCStatusMessageMarshallerTests: GRPCTestCase {
     XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("25%25"), "25%")
   }
 
+  func testUnmarshallingTruncatedPercentEncoding() {
+    // The encoding is invalid: the message must be returned as-is rather than reading beyond the
+    // end of the string.
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%"), "%")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("a%"), "a%")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("ab%"), "ab%")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("abc%"), "abc%")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("abc%4"), "abc%4")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%41%"), "%41%")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%41%4"), "%41%4")
+  }
+
+  func testUnmarshallingInvalidHexDigits() {
+    // Only 0-9, A-F and a-f are valid hex digits; anything else leaves the message encoded.
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%ZZ"), "%ZZ")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%zz"), "%zz")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%4G"), "%4G")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%g4"), "%g4")
+    XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%41%4G"), "%41%4G")
+  }
+
   func testUnicodeMarshalling() {
     XCTAssertEqual(GRPCStatusMessageMarshaller.marshall("🚀"), "%F0%9F%9A%80")
     XCTAssertEqual(GRPCStatusMessageMarshaller.unmarshall("%F0%9F%9A%80"), "🚀")
