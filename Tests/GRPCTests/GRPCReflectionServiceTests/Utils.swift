@@ -137,6 +137,29 @@ internal func makeProtosWithComplexDependencies() -> [Google_Protobuf_FileDescri
   return protos
 }
 
+/// Creates protos whose dependency graph re-converges: every file in a layer depends on both files
+/// in the next layer, so each file past the first is reachable by more than one path.
+internal func makeProtosWithReconvergingDependencies(
+  depth: Int
+) -> [Google_Protobuf_FileDescriptorProto] {
+  var protos: [Google_Protobuf_FileDescriptorProto] = []
+  var layer = [generateFileDescriptorProto(fileName: "diamond", suffix: "0")]
+
+  for level in 1 ... depth {
+    let nextLayer = ["A", "B"].map {
+      generateFileDescriptorProto(fileName: "diamond", suffix: String(level) + $0)
+    }
+    for index in layer.indices {
+      layer[index].dependency = nextLayer.map { $0.name }
+    }
+    protos.append(contentsOf: layer)
+    layer = nextLayer
+  }
+  protos.append(contentsOf: layer)
+
+  return protos
+}
+
 func XCTAssertThrowsGRPCStatus<T>(
   _ expression: @autoclosure () throws -> T,
   _ errorHandler: (GRPCStatus) -> Void

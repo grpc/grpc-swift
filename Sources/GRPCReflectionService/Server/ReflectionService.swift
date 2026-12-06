@@ -211,6 +211,10 @@ internal struct ReflectionServiceData: Sendable {
     toVisit.append(fileName)
 
     while let currentFileName = toVisit.popFirst() {
+      // A file is enqueued once per file depending on it, so it may be enqueued more than once
+      // before it is visited.
+      guard visited.insert(currentFileName).inserted else { continue }
+
       if let protoData = self.fileDescriptorDataByFilename[currentFileName] {
         toVisit.append(
           contentsOf: protoData.dependencyFileNames
@@ -231,7 +235,6 @@ internal struct ReflectionServiceData: Sendable {
         }
         return .failure(GRPCStatus(code: .notFound, message: message))
       }
-      visited.insert(currentFileName)
     }
     return .success(serializedFileDescriptorProtos)
   }

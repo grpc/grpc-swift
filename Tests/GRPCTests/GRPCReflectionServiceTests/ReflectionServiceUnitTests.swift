@@ -279,6 +279,24 @@ final class ReflectionServiceUnitTests: GRPCTestCase {
     }
   }
 
+  func testSerialisedFileDescriptorProtosForDependenciesOfFileReconvergingGraph() throws {
+    let protos = makeProtosWithReconvergingDependencies(depth: 12)
+    let registry = try ReflectionServiceData(fileDescriptors: protos)
+    let serializedFileDescriptorProtosResult =
+      registry
+      .serialisedFileDescriptorProtosForDependenciesOfFile(named: "diamond0.proto")
+    let serializedFileDescriptorProtos = try serializedFileDescriptorProtosResult.get()
+
+    // Each file must be returned exactly once, including the files which are reachable by more
+    // than one path through the dependency graph.
+    XCTAssertEqual(serializedFileDescriptorProtos.count, protos.count)
+
+    let names = try serializedFileDescriptorProtos.map {
+      try Google_Protobuf_FileDescriptorProto(serializedBytes: $0).name
+    }
+    XCTAssertEqual(Set(names), Set(protos.map { $0.name }))
+  }
+
   func testSerialisedFileDescriptorProtosForDependenciesOfFileDependencyLoops() throws {
     var protos = makeProtosWithDependencies()
     // Making dependencies of the "bar1.proto" to depend on "bar1.proto".
