@@ -194,6 +194,8 @@ extension HTTP2ToRawGRPCStateMachine {
     case configure(GRPCServerHandlerProtocol)
     /// Reject the RPC by writing out the given headers and setting end-stream.
     case rejectRPC(HPACKHeaders)
+    /// The client sent headers after the request stream was already open; reset the stream.
+    case protocolViolation
   }
 
   enum ReadNextMessageAction {
@@ -953,13 +955,16 @@ extension HTTP2ToRawGRPCStateMachine.State {
       self = stateAndAction.state
       return stateAndAction.action
 
-    // We can't receive headers in any of these states.
+    // The request headers have already been received. HTTP/2 allows a client to send trailers (a
+    // second HEADERS frame with end-stream set) so this is reachable from the network; gRPC has no
+    // request trailers so treat it as a protocol violation rather than crashing.
     case .requestOpenResponseIdle,
       .requestOpenResponseOpen,
       .requestOpenResponseClosed,
       .requestClosedResponseIdle,
       .requestClosedResponseOpen:
-      preconditionFailure("Invalid state: \(self)")
+      self = .requestClosedResponseClosed
+      return .protocolViolation
     }
   }
 
