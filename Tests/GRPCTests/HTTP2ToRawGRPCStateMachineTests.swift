@@ -400,6 +400,62 @@ class HTTP2ToRawGRPCStateMachineTests: GRPCTestCase {
     assertThat(sendAction, .success(.contains("grpc-encoding", ["deflate"])))
   }
 
+  func testReceiveHeadersAfterRequestHeaders() {
+    // HTTP/2 allows a client to send trailers (a second HEADERS frame with end stream set) but gRPC
+    // has no request trailers. This is a protocol violation and must not crash the server.
+    let states: [DesiredState] = [
+      .requestOpenResponseIdle(pipelineConfigured: false),
+      .requestOpenResponseIdle(pipelineConfigured: true),
+      .requestOpenResponseOpen,
+      .requestClosedResponseIdle(pipelineConfigured: false),
+      .requestClosedResponseIdle(pipelineConfigured: true),
+      .requestClosedResponseOpen,
+    ]
+
+    for state in states {
+      var machine = self.makeStateMachine(state: state)
+      let action = machine.receive(
+        headers: ["foo": "bar"],
+        eventLoop: self.eventLoop,
+        errorDelegate: nil,
+        remoteAddress: nil,
+        logger: self.logger,
+        allocator: ByteBufferAllocator(),
+        responseWriter: NoOpResponseWriter(),
+        closeFuture: self.eventLoop.makeSucceededVoidFuture(),
+        services: self.services,
+        encoding: .disabled,
+        normalizeHeaders: false
+      )
+      assertThat(action, .is(.protocolViolation()))
+
+      // The stream is reset: nothing else may be sent on it.
+      assertThat(machine.send(headers: [:]), .is(.failure()))
+      assertThat(machine.send(status: .ok, trailers: [:]), .is(.failure()))
+    }
+  }
+
+  func testReceiveHeadersAfterRequestHeadersWhenResponseStreamIsClosed() {
+    var machine = self.makeStateMachine(state: .requestOpenResponseIdle(pipelineConfigured: true))
+    // Close the response stream while the request stream is still open.
+    assertThat(machine.send(status: .ok, trailers: [:]), .is(.sendTrailers()))
+
+    let action = machine.receive(
+      headers: ["foo": "bar"],
+      eventLoop: self.eventLoop,
+      errorDelegate: nil,
+      remoteAddress: nil,
+      logger: self.logger,
+      allocator: ByteBufferAllocator(),
+      responseWriter: NoOpResponseWriter(),
+      closeFuture: self.eventLoop.makeSucceededVoidFuture(),
+      services: self.services,
+      encoding: .disabled,
+      normalizeHeaders: false
+    )
+    assertThat(action, .is(.protocolViolation()))
+  }
+
   // MARK: Receive Data Tests
 
   func testReceiveDataBeforePipelineIsConfigured() {

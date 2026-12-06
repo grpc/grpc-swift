@@ -141,6 +141,13 @@ internal final class HTTP2ToRawGRPCServerCodec: ChannelInboundHandler, GRPCServe
         // We're not handling this request: write headers and end stream.
         let payload = HTTP2Frame.FramePayload.headers(.init(headers: trailers, endStream: true))
         context.writeAndFlush(self.wrapOutboundOut(payload), promise: nil)
+
+      case .protocolViolation:
+        // Headers were received on an RPC which is already in progress. Reset the stream and close
+        // it; closing tears down the handler via 'channelInactive'.
+        let payload = HTTP2Frame.FramePayload.rstStream(.protocolError)
+        context.writeAndFlush(self.wrapOutboundOut(payload), promise: nil)
+        context.close(promise: nil)
       }
 
     case let .data(payload):

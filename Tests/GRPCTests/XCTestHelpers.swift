@@ -553,6 +553,17 @@ struct Matcher<Value> {
     }
   }
 
+  static func protocolViolation() -> Matcher<HTTP2ToRawGRPCStateMachine.ReceiveHeadersAction> {
+    return .init { actual in
+      switch actual {
+      case .protocolViolation:
+        return .match
+      default:
+        return .noMatch(actual: "\(actual)", expected: "protocolViolation")
+      }
+    }
+  }
+
   static func forwardHeaders() -> Matcher<HTTP2ToRawGRPCStateMachine.PipelineConfiguredAction> {
     return .init { actual in
       switch actual {
