@@ -182,9 +182,9 @@ extension GRPCStatusMessageMarshaller {
     switch byte {
     case UInt8(ascii: "0") ... UInt8(ascii: "9"):
       return byte &- UInt8(ascii: "0")
-    case UInt8(ascii: "A") ... UInt8(ascii: "Z"):
+    case UInt8(ascii: "A") ... UInt8(ascii: "F"):
       return byte &- (UInt8(ascii: "A") &- 10)
-    case UInt8(ascii: "a") ... UInt8(ascii: "z"):
+    case UInt8(ascii: "a") ... UInt8(ascii: "f"):
       return byte &- (UInt8(ascii: "a") &- 10)
     default:
       return nil
@@ -196,11 +196,16 @@ extension String.UTF8View {
   /// Return the next two valid indices after the given index. The indices are considered valid if
   /// they less than `endIndex`.
   fileprivate func nextTwoIndices(after index: Index) -> (Index, Index)? {
-    let secondIndex = self.index(index, offsetBy: 2)
+    let firstIndex = self.index(after: index)
+    guard firstIndex < self.endIndex else {
+      return nil
+    }
+
+    let secondIndex = self.index(after: firstIndex)
     guard secondIndex < self.endIndex else {
       return nil
     }
 
-    return (self.index(after: index), secondIndex)
+    return (firstIndex, secondIndex)
   }
 }
