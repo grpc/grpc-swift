@@ -123,12 +123,14 @@ struct GRPCIdleHandlerStateMachine {
     /// Whether this peer initiated shutting down.
     var initiatedByUs: Bool
 
+    /// Whether we saw a SETTINGS frame before we started quiescing. We may not have if the
+    /// connection reached its max age before then.
+    var hasSeenSettings: Bool
+
     fileprivate init(fromOperating state: Operating, initiatedByUs: Bool) {
-      // If we didn't initiate shutdown, the remote peer must have done so by sending a GOAWAY frame
-      // in which case we must have seen a SETTINGS frame.
-      assert(initiatedByUs || state.hasSeenSettings)
       self.role = state.role
       self.initiatedByUs = initiatedByUs
+      self.hasSeenSettings = state.hasSeenSettings
       self.openStreams = state.openStreams
       self.lastPeerInitiatedStreamID = state.lastPeerInitiatedStreamID
       self.maxConcurrentStreams = state.maxConcurrentStreams
@@ -153,8 +155,9 @@ struct GRPCIdleHandlerStateMachine {
 
     fileprivate init(fromQuiescing state: Quiescing) {
       self.role = state.role
-      // If we initiated the quiescing then we shouldn't go idle (we want to shutdown instead).
-      self.shouldIdle = !state.initiatedByUs
+      // If we initiated the quiescing then we shouldn't go idle (we want to shutdown instead). A
+      // connection which never became ready shouldn't go idle either.
+      self.shouldIdle = !state.initiatedByUs && state.hasSeenSettings
     }
 
     fileprivate init(fromWaitingToIdle state: WaitingToIdle, shouldIdle: Bool = true) {
@@ -468,19 +471,24 @@ struct GRPCIdleHandlerStateMachine {
   /// The connection has reached it's max allowable age. Let existing RPCs continue, but don't
   /// allow any new ones.
   mutating func reachedMaxAge() -> Operations {
-    // Treat this as if the other side sent us a GOAWAY: gently shutdown the connection.
-    self.receiveGoAway()
+    // Treat this as if the other side sent us a GOAWAY: gently shutdown the connection. Unlike a
+    // GOAWAY frame, the max age may be reached before the first SETTINGS frame.
+    self.receiveGoAway(fromPeer: false)
   }
 
   /// We've received a GOAWAY frame from the remote peer. Either the remote peer wants to close the
   /// connection or they're responding to us shutting down the connection.
   mutating func receiveGoAway() -> Operations {
+    self.receiveGoAway(fromPeer: true)
+  }
+
+  private mutating func receiveGoAway(fromPeer: Bool) -> Operations {
     var operations: Operations = .none
 
     switch self.state {
     case let .operating(state):
       // A SETTINGS frame MUST follow the connection preface. (RFC 7540 § 3.5)
-      assert(state.hasSeenSettings)
+      assert(!fromPeer || state.hasSeenSettings)
 
       operations.notifyConnectionManager(about: .quiescing)
       if state.hasOpenStreams {
@@ -630,7 +638,7 @@ struct GRPCIdleHandlerStateMachine {
     case let .quiescing(state):
       self.state = .closed
 
-      if state.initiatedByUs || state.hasOpenStreams {
+      if state.initiatedByUs || state.hasOpenStreams || !state.hasSeenSettings {
         operations.notifyConnectionManager(about: .inactive)
       } else {
         operations.notifyConnectionManager(about: .idle)

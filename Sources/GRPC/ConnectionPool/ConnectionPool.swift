@@ -750,24 +750,13 @@ extension ConnectionPool: ConnectionManagerConnectivityDelegate {
     // Drop the connectivity delegate, we're no longer interested in its events now.
     manager.sync.connectivityDelegate = nil
 
-    // Started quiescing; update our state and notify the pool delegate.
+    // Started quiescing; update our state. Grab the number of reserved streams while the index is
+    // still valid: the delegate, adding a connection and removing this one may all invalidate it.
     self._connections.values[index].isQuiescing = true
-    self.delegate?.connectionQuiescing(id: .init(manager.id))
-
-    // As the connection is quescing, we need to know when the current connection its managing has
-    // closed. When that happens drop the H2 delegate and update the pool delegate.
-    manager.onCurrentConnectionClose { hadActiveConnection in
-      assert(hadActiveConnection)
-      if let removed = self._connections.removeValue(forKey: manager.id) {
-        removed.manager.sync.http2Delegate = nil
-        removed.manager.sync.shutdownNow()  // Manager may have internal state to tear down.
-        self.delegate?.connectionClosed(id: .init(removed.manager.id), error: nil)
-        self.delegate?.connectionRemoved(id: .init(removed.manager.id))
-      }
-    }
-
-    // Grab the number of reserved streams (before invalidating the index by adding a connection).
     let reservedStreams = self._connections.values[index].reservedStreams
+
+    // Notify the pool delegate.
+    self.delegate?.connectionQuiescing(id: .init(manager.id))
 
     // Replace the connection with a new idle one. Keep the idle behavior, so that
     // if it's a connection that should be kept alive, we maintain it.
@@ -780,6 +769,21 @@ extension ConnectionPool: ConnectionManagerConnectivityDelegate {
     // Note: we don't need to adjust the number of available streams as the effective number of
     // connections hasn't changed.
     self.streamLender.returnStreams(reservedStreams, to: self)
+
+    // As the connection is quescing, we need to know when the current connection its managing has
+    // closed. When that happens drop the H2 delegate and update the pool delegate.
+    //
+    // The callback runs synchronously if the manager isn't 'ready', which happens when the
+    // connection reaches its max age before receiving the first SETTINGS frame. Registering it
+    // last keeps the pool's state and the delegate's events in the same order in both cases.
+    manager.onCurrentConnectionClose { _ in
+      if let removed = self._connections.removeValue(forKey: manager.id) {
+        removed.manager.sync.http2Delegate = nil
+        removed.manager.sync.shutdownNow()  // Manager may have internal state to tear down.
+        self.delegate?.connectionClosed(id: .init(removed.manager.id), error: nil)
+        self.delegate?.connectionRemoved(id: .init(removed.manager.id))
+      }
+    }
   }
 
   private func updateMostRecentError(_ error: Error) {

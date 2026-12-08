@@ -201,6 +201,43 @@ class GRPCIdleHandlerStateMachineTests: GRPCTestCase {
     op4.assertConnectionManager(.idle)
   }
 
+  func testReachedMaxAgeBeforeSettings() {
+    var stateMachine = self.makeClientStateMachine()
+
+    // The max age timer starts when the channel becomes active, so it can fire before the first
+    // SETTINGS frame arrives.
+    let op1 = stateMachine.reachedMaxAge()
+    op1.assertConnectionManager(.quiescing)
+    op1.assertGoAway(streamID: .rootStream)
+    op1.assertShouldClose()
+
+    // The connection never became ready, so it must not go idle.
+    let op2 = stateMachine.channelInactive()
+    op2.assertConnectionManager(.inactive)
+  }
+
+  func testReachedMaxAgeBeforeSettingsWithOpenStream() {
+    var stateMachine = self.makeClientStateMachine()
+
+    // A client which starts RPCs before the connection is ready (e.g. with the 'fastFailure' call
+    // start behavior) can open a stream before the first SETTINGS frame.
+    let op1 = stateMachine.streamCreated(withID: 1)
+    op1.assertDoNothing()
+
+    let op2 = stateMachine.reachedMaxAge()
+    op2.assertConnectionManager(.quiescing)
+    op2.assertShouldNotClose()
+
+    // The last stream closes: GOAWAY and close.
+    let op3 = stateMachine.streamClosed(withID: 1)
+    op3.assertGoAway(streamID: .rootStream)
+    op3.assertShouldClose()
+
+    // The connection never became ready, so it must not go idle.
+    let op4 = stateMachine.channelInactive()
+    op4.assertConnectionManager(.inactive)
+  }
+
   func testInitiateGracefulShutdownWithNoOpenStreams() {
     var stateMachine = self.makeClientStateMachine()
 
