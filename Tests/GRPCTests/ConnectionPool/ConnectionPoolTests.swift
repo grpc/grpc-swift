@@ -98,10 +98,11 @@ final class ConnectionPoolTests: GRPCTestCase {
     now: @escaping () -> NIODeadline = { .now() },
     connectionBackoff: ConnectionBackoff = ConnectionBackoff(),
     delegate: GRPCConnectionPoolDelegate? = nil,
+    maxConnectionAge: TimeAmount? = nil,
     onReservationReturned: @escaping (Int) -> Void = { _ in },
     onMaximumReservationsChange: @escaping (Int) -> Void = { _ in }
   ) -> (ConnectionPool, ChannelController) {
-    let controller = ChannelController()
+    let controller = ChannelController(maxConnectionAge: maxConnectionAge)
     let pool = self.makePool(
       waiters: waiters,
       reservationLoadThreshold: reservationLoadThreshold,
@@ -651,6 +652,75 @@ final class ConnectionPoolTests: GRPCTestCase {
     XCTAssertEqual(pool.sync.availableStreams, 100)
   }
 
+  func testMaxAgeReachedBeforeConnectionIsReady() throws {
+    let recorder = EventRecordingConnectionPoolDelegate()
+    var reservationsReturned: [Int] = []
+    let (pool, controller) = self.setUpPoolAndController(
+      delegate: recorder,
+      maxConnectionAge: .minutes(30),
+      onReservationReturned: { reservationsReturned.append($0) }
+    )
+    pool.initialize(connections: 1)
+
+    let event = try XCTUnwrap(recorder.popFirst())
+    guard case let .connectionAdded(firstConn) = event else {
+      return XCTFail("Unexpected event \(event)")
+    }
+
+    let waiter = pool.makeStream(deadline: .distantFuture, logger: self.logger) {
+      $0.eventLoop.makeSucceededVoidFuture()
+    }
+    // Start creating the channel.
+    self.eventLoop.run()
+    XCTAssertEqual(recorder.popFirst(), .startedConnecting(firstConn))
+
+    // The channel becomes active, which starts the max age timer, but the server never sends its
+    // SETTINGS frame so the connection never becomes ready.
+    controller.connectChannel(atIndex: 0)
+
+    // The max age is reached: the connection starts quiescing before it was ready. It must be
+    // replaced and removed from the pool.
+    self.eventLoop.advanceTime(by: .minutes(30))
+
+    // The replacement is added before the old connection is closed and removed, as it is for a
+    // connection which quiesces after becoming ready.
+    XCTAssertEqual(recorder.popFirst(), .connectionQuiescing(firstConn))
+    let replacedEvent = try XCTUnwrap(recorder.popFirst())
+    guard case let .connectionAdded(secondConn) = replacedEvent else {
+      return XCTFail("Unexpected event \(replacedEvent)")
+    }
+    XCTAssertNotEqual(firstConn, secondConn)
+    XCTAssertEqual(recorder.popFirst(), .connectionClosed(firstConn))
+    XCTAssertEqual(recorder.popFirst(), .connectionRemoved(firstConn))
+    XCTAssertNil(recorder.popFirst())
+
+    // No streams were reserved against the connection which never became ready.
+    XCTAssertEqual(reservationsReturned, [0])
+    XCTAssertEqual(pool.sync.connections, 1)
+    XCTAssertEqual(pool.sync.idleConnections, 1)
+    XCTAssertEqual(pool.sync.reservedStreams, 0)
+
+    // Nothing started the replacement, so the first waiter is still queued.
+    var waiterSucceeded = false
+    waiter.whenSuccess { _ in waiterSucceeded = true }
+    XCTAssertFalse(waiterSucceeded)
+
+    // A new stream brings up the replacement, and both waiters get a stream on it.
+    let w2 = pool.makeStream(deadline: .distantFuture, logger: self.logger) {
+      $0.eventLoop.makeSucceededVoidFuture()
+    }
+    self.eventLoop.run()
+    XCTAssertEqual(recorder.popFirst(), .startedConnecting(secondConn))
+    XCTAssertEqual(controller.count, 2)
+
+    controller.connectChannel(atIndex: 1)
+    controller.sendSettingsToChannel(atIndex: 1)
+    XCTAssertEqual(recorder.popFirst(), .connectSucceeded(secondConn, 100))
+    self.eventLoop.run()
+    XCTAssertNoThrow(try w2.wait())
+    XCTAssertTrue(waiterSucceeded)
+  }
+
   func testBackoffIsUsedForReconnections() {
     // Fix backoff to always be 1 second.
     let backoff = ConnectionBackoff(
@@ -1165,6 +1235,11 @@ extension ConnectionPool {
 
 internal final class ChannelController {
   private var channels: [EmbeddedChannel] = []
+  private let maxConnectionAge: TimeAmount?
+
+  internal init(maxConnectionAge: TimeAmount? = nil) {
+    self.maxConnectionAge = maxConnectionAge
+  }
 
   internal var count: Int {
     return self.channels.count
@@ -1299,7 +1374,7 @@ extension ChannelController: ConnectionManagerChannelProvider {
       connectionManager: connectionManager,
       multiplexer: multiplexer,
       idleTimeout: .minutes(5),
-      maxAge: nil,
+      maxAge: self.maxConnectionAge,
       keepalive: ClientConnectionKeepalive(),
       logger: logger
     )
