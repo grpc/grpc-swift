@@ -205,8 +205,10 @@ struct PingHandler {
   ///
   /// A ping is considered a 'strike' if:
   /// - There are no active streams.
-  /// - We allow pings to be sent when there are no active streams (i.e. `self.permitWithoutCalls`).
   /// - The time since the last ping we received is less than the minimum allowed interval.
+  ///
+  /// Note that `self.permitWithoutCalls` is not considered here: it gates the pings this peer
+  /// sends when no calls are in flight, not how often the remote peer may send them.
   ///
   /// - Precondition: Ping strikes are supported (i.e. `self.maximumPingStrikes != nil`)
   private var isPingStrike: Bool {
@@ -214,7 +216,7 @@ struct PingHandler {
       self.maximumPingStrikes != nil,
       "Ping strikes are not supported but we're checking for one"
     )
-    guard self.activeStreams == 0, self.permitWithoutCalls,
+    guard self.activeStreams == 0,
       let lastReceivedPingDate = self.lastReceivedPingDate,
       let minimumReceivedPingIntervalWithoutData = self.minimumReceivedPingIntervalWithoutData
     else {
