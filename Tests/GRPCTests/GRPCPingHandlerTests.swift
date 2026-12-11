@@ -331,6 +331,43 @@ class GRPCPingHandlerTests: GRPCTestCase {
     )
   }
 
+  func testPingStrikesOnServerWhenPingsWithoutCallsAreNotPermitted() {
+    // Not permitting pings without calls stops this peer from sending them, it doesn't mean the
+    // remote peer may send them as often as it likes: strikes still apply.
+    self.setupPingHandler(
+      interval: .seconds(2),
+      timeout: .seconds(1),
+      permitWithoutCalls: false,
+      minimumReceivedPingIntervalWithoutData: .seconds(1),
+      maximumPingStrikes: 1
+    )
+
+    // Received first ping, response should be a pong
+    var response: PingHandler.Action = self.pingHandler.read(
+      pingData: HTTP2PingData(withInteger: 1),
+      ack: false
+    )
+    XCTAssertEqual(response, .ack)
+
+    // Received another ping, which is invalid (ping strike), response should be no action
+    response = self.pingHandler.read(pingData: HTTP2PingData(withInteger: 1), ack: false)
+    XCTAssertEqual(response, .none)
+
+    // Received another ping, which is invalid (ping strike), since number of ping strikes is over
+    // the limit, response should be go away
+    response = self.pingHandler.read(pingData: HTTP2PingData(withInteger: 1), ack: false)
+    XCTAssertEqual(
+      response,
+      .reply(
+        HTTP2Frame.FramePayload.goAway(
+          lastStreamID: .rootStream,
+          errorCode: .enhanceYourCalm,
+          opaqueData: nil
+        )
+      )
+    )
+  }
+
   func testPongWithGoAwayPingData() {
     self.setupPingHandler()
     let response = self.pingHandler.read(pingData: self.pingHandler.pingDataGoAway, ack: true)
